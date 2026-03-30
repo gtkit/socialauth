@@ -2,7 +2,9 @@
 
 [![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat&logo=go)](https://go.dev)
 
-Go 社交登录库，统一 Provider 接口，支持飞书、企业微信、钉钉、微信开放平台扫码/App 登录。
+Go 社交登录库，统一 Provider 接口，支持飞书、企业微信、钉钉、微信开放平台。
+
+提供 `Login` 一键登录函数——一次调用完成 code→token→用户信息→业务回调 的完整流程。
 
 ## 安装
 
@@ -12,209 +14,221 @@ go get github.com/gtkit/socialauth
 
 ## 支持的平台
 
-| 平台 | 包名 | OAuth2 标准 | Token 刷新 | 适用场景 |
-|------|------|------------|-----------|---------|
-| 飞书 | `feishu` | ✅ 标准 v2 | ✅ | Web 扫码 / 飞书内免登 |
-| 企业微信 | `wechatwork` | ⚠️ 非标准 | ❌ | Web 扫码 / 企微内免登 |
-| 钉钉 | `dingtalk` | ✅ 基本标准 | ✅ | Web 扫码 / 钉钉内免登 |
-| **微信** | **`wechat`** | **✅ 标准** | **✅ (30天)** | **App 登录 / Web 扫码** |
+| 平台 | 包名 | Token 刷新 | 适用场景 |
+|------|------|-----------|---------|
+| 飞书 | `feishu` | ✅ | Web 扫码 / 飞书内免登 |
+| 企业微信 | `wechatwork` | ❌ | Web 扫码 / 企微内免登 |
+| 钉钉 | `dingtalk` | ✅ | Web 扫码 / 钉钉内免登 |
+| 微信 | `wechat` | ✅ (30天) | **App 登录** / Web 扫码 |
 
-## 快速开始
+## 一键登录（推荐用法）
 
-### 微信 App 登录（完整流程）
+每个平台都提供 `Login` 便捷函数，将完整流程封装成**一次调用**：
 
-微信 App 登录分为**客户端**和**服务端**两部分，socialauth 负责服务端。
+```
+Login(ctx, client, code, callback)
+  │
+  ├── ① ExchangeToken(code)    ← socialauth 自动完成
+  ├── ② GetUserInfo(token)     ← socialauth 自动完成
+  └── ③ callback(user, token)  ← 你的业务逻辑（查库、建号、签发 JWT）
+```
 
-#### 整体流程图
+### 微信 App 登录
+
+```go
+client := wechat.New("wx_appid", "wx_secret", "")
+
+result, err := wechat.Login(ctx, client, code,
+    func(ctx context.Context, user *socialauth.UserInfo, token *socialauth.Token) (any, error) {
+        // user.OpenID  — 微信用户在当前应用的唯一标识
+        // user.UnionID — 微信用户在开放平台下的唯一标识（跨应用）
+        // user.Name    — 微信昵称
+        // user.AvatarURL — 微信头像
+
+        // ① 查库、建号
+        dbUser, isNew := findOrCreateUser(user.OpenID, user.UnionID)
+        dbUser.Nickname = user.Name
+        dbUser.Avatar = user.AvatarURL
+        db.Save(dbUser)
+
+        // ② 签发 JWT
+        jwt := issueJWT(dbUser.ID)
+
+        // ③ 持久化 refresh_token（有效期 30 天）
+        saveRefreshToken(dbUser.ID, token.RefreshToken)
+
+        return gin.H{"user_id": dbUser.ID, "token": jwt, "is_new": isNew}, nil
+    },
+)
+// result.UserInfo — 微信用户信息
+// result.Token    — OAuth2 令牌（含 refresh_token）
+// result.Data     — 你的回调返回值（JWT 等）
+```
+
+### 飞书登录
+
+```go
+client := feishu.New("cli_xxx", "secret", "https://example.com/cb")
+
+result, err := feishu.Login(ctx, client, code,
+    func(ctx context.Context, user *socialauth.UserInfo, token *socialauth.Token) (any, error) {
+        // user.OpenID, user.UnionID, user.Name, user.Email, user.Mobile
+        dbUser, isNew := findOrCreateUser(user.OpenID, user.UnionID)
+        return gin.H{"jwt": issueJWT(dbUser.ID), "is_new": isNew}, nil
+    },
+)
+```
+
+### 企业微信登录
+
+```go
+client := wechatwork.New("corp_id", "secret", "agent_id", "https://example.com/cb")
+
+result, err := wechatwork.Login(ctx, client, code,
+    func(ctx context.Context, user *socialauth.UserInfo, token *socialauth.Token) (any, error) {
+        // user.UserID — 企业微信 userid（企业内唯一）
+        // user.Name, user.Email, user.Mobile（需要用户授权敏感字段）
+        dbUser, isNew := findOrCreateByWorkID(user.UserID)
+        return gin.H{"jwt": issueJWT(dbUser.ID)}, nil
+    },
+)
+```
+
+### 钉钉登录
+
+```go
+client := dingtalk.New("app_key", "secret", "https://example.com/cb")
+
+result, err := dingtalk.Login(ctx, client, code,
+    func(ctx context.Context, user *socialauth.UserInfo, token *socialauth.Token) (any, error) {
+        // user.OpenID, user.UnionID, user.Name, user.Email, user.Mobile
+        dbUser, isNew := findOrCreateUser(user.OpenID, user.UnionID)
+        return gin.H{"jwt": issueJWT(dbUser.ID)}, nil
+    },
+)
+```
+
+### 只获取用户信息（不执行业务回调）
+
+```go
+// 传 nil 跳过业务回调，只拿 token 和 userinfo
+result, err := feishu.Login(ctx, client, code, nil)
+fmt.Println(result.UserInfo.Name)   // 用户姓名
+fmt.Println(result.Token.ExpiresIn) // token 有效期
+```
+
+## 微信 App 登录完整流程
 
 ```
 ┌──────────┐     ┌──────────┐     ┌──────────┐     ┌──────────┐
 │  用户手机  │     │  你的 App │     │ 你的后端  │     │ 微信服务器 │
 └────┬─────┘     └────┬─────┘     └────┬─────┘     └────┬─────┘
      │  点击微信登录   │                │                │
-     │ ──────────────>│                │                │
-     │                │  调用微信SDK    │                │
-     │                │  SendAuth      │                │
+     │ ──────────────>│  调用微信SDK    │                │
      │                │ ──────────────────────────────> │
-     │  拉起微信App    │                │                │
+     │  拉起微信授权   │                │                │
      │ <──────────────────────────────────────────────  │
-     │  用户确认授权   │                │                │
+     │  确认授权       │                │                │
      │ ──────────────────────────────────────────────> │
-     │                │  回调返回 code  │                │
+     │                │  SDK回调 code   │                │
      │                │ <────────────────────────────── │
      │                │                │                │
      │                │  POST /login   │                │
-     │                │  {code: "xxx"} │                │
+     │                │  {code:"xxx"}  │                │
      │                │ ──────────────>│                │
-     │                │                │  ExchangeToken │
-     │                │                │  (code换token) │
-     │                │                │ ──────────────>│
-     │                │                │  access_token  │
-     │                │                │  openid+unionid│
-     │                │                │ <──────────────│
      │                │                │                │
-     │                │                │  GetUserInfo   │
-     │                │                │  (获取用户信息) │
-     │                │                │ ──────────────>│
-     │                │                │  nickname,头像 │
-     │                │                │ <──────────────│
+     │                │                │ wechat.Login() │
+     │                │                │ ┌────────────┐ │
+     │                │                │ │①换token    │──>
+     │                │                │ │②取用户信息  │──>
+     │                │                │ │③你的回调    │ │
+     │                │                │ │ 查库/建号   │ │
+     │                │                │ │ 签发JWT    │ │
+     │                │                │ └────────────┘ │
      │                │                │                │
-     │                │  返回登录结果   │                │
-     │                │  {user, jwt}   │                │
+     │                │  {jwt, user}   │                │
      │                │ <──────────────│                │
      │  登录成功       │                │                │
      │ <──────────────│                │                │
 ```
 
-#### 1. 客户端（App 端 — 不在 socialauth 职责内）
+**客户端（App 端）只需要做一件事**：集成微信 SDK，拿到 `code`，发给后端。
 
-iOS/Android/鸿蒙 集成微信开放平台 SDK：
+**后端只需要一行代码**：`wechat.Login(ctx, client, code, callback)` — 换 token、取用户信息、执行业务逻辑全部搞定。
 
-```swift
-// iOS 示例
-let req = SendAuthReq()
-req.scope = "snsapi_userinfo"
-req.state = "random_state"
-WXApi.send(req)
-
-// 在回调中获取 code，发送给后端
-func onResp(_ resp: SendAuthResp) {
-    let code = resp.code
-    // POST to your backend: /api/login/wechat?code=xxx
-}
-```
-
-#### 2. 服务端（socialauth 的职责）
+## Gin 集成示例
 
 ```go
-package main
+func WechatLoginHandler(c *gin.Context) {
+    code := c.Query("code")
 
-import (
-    "context"
-    "fmt"
-    "github.com/gtkit/socialauth/wechat"
-)
+    result, err := wechat.Login(c.Request.Context(), wxClient, code,
+        func(ctx context.Context, user *socialauth.UserInfo, token *socialauth.Token) (any, error) {
+            dbUser, isNew := findOrCreateUser(user.OpenID, user.UnionID)
+            dbUser.Nickname = user.Name
+            dbUser.Avatar = user.AvatarURL
+            db.Save(dbUser)
 
-func main() {
-    client := wechat.New(
-        "wx_your_app_id",    // 微信开放平台 AppID
-        "your_app_secret",   // 微信开放平台 AppSecret
-        "",                  // App 登录不需要 redirectURI
+            jwt := issueJWT(dbUser.ID)
+            saveRefreshToken(dbUser.ID, token.RefreshToken)
+
+            return gin.H{
+                "user_id": dbUser.ID,
+                "token":   jwt,
+                "is_new":  isNew,
+            }, nil
+        },
     )
-
-    ctx := context.Background()
-
-    // ① 用 App 传来的 code 换取 token
-    token, err := client.ExchangeToken(ctx, code)
     if err != nil {
-        // handle error
+        c.JSON(400, gin.H{"error": err.Error()})
+        return
     }
 
-    // token 响应中已包含 openid 和 unionid（可直接使用，无需调 GetUserInfo）
-    openID := wechat.TokenOpenID(token)    // 提取 openid
-    unionID := wechat.TokenUnionID(token)  // 提取 unionid
-    fmt.Printf("OpenID: %s, UnionID: %s\n", openID, unionID)
-
-    // ② 如需获取昵称、头像等详细信息，调用 GetUserInfo
-    // 注意：传入格式为 "access_token|openid"
-    userInfo, err := client.GetUserInfo(ctx, token.AccessToken+"|"+openID)
-    if err != nil {
-        // handle error
-    }
-
-    fmt.Printf("昵称: %s, 头像: %s\n", userInfo.Name, userInfo.AvatarURL)
-    // userInfo.Raw 包含完整原始字段（sex, province, city 等）
-
-    // ③ 用 openid/unionid 关联你的用户体系，签发 session/JWT
+    c.JSON(200, result.Data)
 }
 ```
 
-#### 3. Token 刷新（可选）
+## 错误处理
 
 ```go
-// access_token 有效期 2 小时，refresh_token 有效期 30 天
-newToken, err := client.RefreshToken(ctx, token.RefreshToken)
-```
-
-#### 4. 重要提示
-
-- **access_token 换取必须在服务端完成**，禁止将 AppSecret 暴露在客户端
-- 同一用户(openid) 1 分钟内 token + userinfo 接口合计不能超过 180 次调用
-- code 有效期 10 分钟，且只能使用一次
-- 如果只需要 openid/unionid 做身份识别，**不需要调 GetUserInfo**，ExchangeToken 的响应里已经包含了
-
-### 微信网站扫码登录
-
-```go
-client := wechat.New("wx_app_id", "secret", "https://example.com/callback")
-
-// 构造扫码登录 URL（页面会展示微信二维码）
-authURL := client.AuthURL("csrf_state", nil)
-http.Redirect(w, r, authURL, http.StatusFound)
-
-// 用户扫码后微信回调 redirect_uri?code=CODE&state=STATE
-// 后续流程与 App 登录完全一致：
-token, _ := client.ExchangeToken(ctx, code)
-openID := wechat.TokenOpenID(token)
-userInfo, _ := client.GetUserInfo(ctx, token.AccessToken+"|"+openID)
-```
-
-### 飞书
-
-```go
-client := feishu.New("cli_xxx", "secret", "https://example.com/cb")
-authURL := client.AuthURL("state", nil)      // 整页跳转
-qrURL := client.QRCodeURL("state", nil)      // 内嵌二维码 SDK
-token, _ := client.ExchangeToken(ctx, code)
-user, _ := client.GetUserInfo(ctx, token.AccessToken)
-```
-
-### 企业微信
-
-```go
-client := wechatwork.New("corp_id", "secret", "agent_id", "https://example.com/cb")
-authURL := client.AuthURL("state", nil)
-token, _ := client.ExchangeToken(ctx, code)
-user, _ := client.GetUserInfo(ctx, token.AccessToken+"|"+token.Scope)
-```
-
-### 钉钉
-
-```go
-client := dingtalk.New("app_key", "secret", "https://example.com/cb")
-authURL := client.AuthURL("state", nil)
-token, _ := client.ExchangeToken(ctx, code)
-user, _ := client.GetUserInfo(ctx, token.AccessToken)
-```
-
-### 统一接口
-
-```go
-func handleLogin(provider socialauth.Provider, code string) (*socialauth.UserInfo, error) {
-    ctx := context.Background()
-    token, err := provider.ExchangeToken(ctx, code)
-    if err != nil {
-        return nil, err
-    }
-    return provider.GetUserInfo(ctx, token.AccessToken)
-}
-```
-
-### 错误处理
-
-```go
-token, err := client.ExchangeToken(ctx, code)
+result, err := wechat.Login(ctx, client, code, callback)
 switch {
-case errors.Is(err, socialauth.ErrInvalidCode):      // code 为空
-case errors.Is(err, socialauth.ErrInvalidToken):      // token 为空
-case errors.Is(err, socialauth.ErrTokenExpired):       // token 过期
-case errors.Is(err, socialauth.ErrProviderError):      // 平台返回业务错误
+case errors.Is(err, socialauth.ErrInvalidCode):         // code 为空
+case errors.Is(err, socialauth.ErrTokenExpired):          // token 过期
+case errors.Is(err, socialauth.ErrProviderError):         // 平台返回业务错误
     var pe *socialauth.ProviderError
     errors.As(err, &pe)
     log.Printf("[%s] %s: %s", pe.Provider, pe.Code, pe.Description)
-case errors.Is(err, socialauth.ErrNetworkError):       // 网络失败
-case errors.Is(err, socialauth.ErrRefreshNotSupported): // 企业微信不支持刷新
+case errors.Is(err, socialauth.ErrNetworkError):          // 网络失败
+case err != nil:                                          // 业务回调出错（如数据库异常）
+    log.Printf("业务错误: %v", err)
 }
+```
+
+## 低层 API（分步调用）
+
+如果你需要更细粒度的控制，可以跳过 `Login`，直接调用底层方法：
+
+```go
+// 飞书/钉钉：标准流程
+token, _ := client.ExchangeToken(ctx, code)
+user, _ := client.GetUserInfo(ctx, token.AccessToken)
+
+// 微信：需要拼接 openid
+token, _ := client.ExchangeToken(ctx, code)
+openID := wechat.TokenOpenID(token)
+user, _ := client.GetUserInfo(ctx, token.AccessToken+"|"+openID)
+
+// 企业微信：需要拼接 token|code
+token, _ := client.ExchangeToken(ctx, code)
+user, _ := client.GetUserInfo(ctx, token.AccessToken+"|"+token.Scope)
+
+// Token 刷新
+newToken, _ := client.RefreshToken(ctx, token.RefreshToken)
+
+// 扫码登录 URL
+authURL := client.AuthURL("csrf_state", nil)
+qrURL := client.QRCodeURL("csrf_state", nil) // 内嵌二维码 SDK 的 goto 参数
 ```
 
 ## 目录结构
@@ -223,33 +237,28 @@ case errors.Is(err, socialauth.ErrRefreshNotSupported): // 企业微信不支持
 socialauth/
 ├── go.mod
 ├── provider.go             # Provider 接口 + Token/UserInfo 类型
+├── login.go                # Login 通用编排函数 + LoginFunc/LoginResult
+├── login_test.go           # Login 通用测试
 ├── errors.go               # sentinel errors + ProviderError
-├── feishu/                  # 飞书 (Lark)
-│   ├── feishu.go
+├── feishu/
+│   ├── feishu.go           # Client + Option + AuthURL/QRCodeURL
+│   ├── login.go            # feishu.Login 便捷函数
 │   └── feishu_test.go
-├── wechatwork/              # 企业微信
-│   ├── wechatwork.go       # 含 access_token 自动缓存
+├── wechatwork/
+│   ├── wechatwork.go       # Client（含 access_token 自动缓存）
+│   ├── login.go            # wechatwork.Login（自动拼接 token|code）
 │   └── wechatwork_test.go
-├── dingtalk/                # 钉钉
-│   ├── dingtalk.go
+├── dingtalk/
+│   ├── dingtalk.go         # Client
+│   ├── login.go            # dingtalk.Login 便捷函数
 │   └── dingtalk_test.go
-├── wechat/                  # 微信开放平台（App + 网站）
-│   ├── wechat.go           # ExchangeToken 返回 openid+unionid
+├── wechat/
+│   ├── wechat.go           # Client + TokenOpenID/TokenUnionID
+│   ├── login.go            # wechat.Login（自动拼接 openid，退化处理）
+│   ├── login_test.go       # Login 流程专项测试
 │   └── wechat_test.go
 └── README.md
 ```
-
-## 四家平台 API 对比
-
-| 特性 | 飞书 | 企业微信 | 钉钉 | 微信 |
-|------|------|---------|------|------|
-| Token 接口 | POST JSON | GET query | POST JSON | GET query |
-| Token 含用户ID | ❌ | ❌ | ❌ | ✅ openid+unionid |
-| UserInfo 认证 | Bearer header | URL query | 自定义 header | URL query |
-| 错误格式 | `{error, error_description}` | `{errcode, errmsg}` | `{code, message}` | `{errcode, errmsg}` |
-| JSON 命名 | snake_case | 混合 | camelCase | snake_case |
-| Refresh 支持 | ✅ | ❌ | ✅ | ✅ (30天) |
-| Token 需缓存 | ❌ | ✅ (corp token) | ❌ | ❌ |
 
 ## 依赖
 
