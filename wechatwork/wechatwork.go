@@ -20,14 +20,15 @@ import (
 
 	"github.com/gtkit/httpc"
 	"github.com/gtkit/socialauth"
+	"github.com/gtkit/socialauth/internal/httperror"
 )
 
 const (
 	providerName = "wechatwork"
 
-	defaultQRConnectURL = "https://open.work.weixin.qq.com/wwopen/sso/qrConnect"
-	defaultTokenURL     = "https://qyapi.weixin.qq.com/cgi-bin/gettoken"
-	defaultUserInfoURL  = "https://qyapi.weixin.qq.com/cgi-bin/auth/getuserinfo"
+	defaultQRConnectURL  = "https://open.work.weixin.qq.com/wwopen/sso/qrConnect"
+	defaultTokenURL      = "https://qyapi.weixin.qq.com/cgi-bin/gettoken"
+	defaultUserInfoURL   = "https://qyapi.weixin.qq.com/cgi-bin/auth/getuserinfo"
 	defaultUserDetailURL = "https://qyapi.weixin.qq.com/cgi-bin/auth/getuserdetail"
 	defaultTimeout       = 10 * time.Second
 )
@@ -35,10 +36,9 @@ const (
 // Client is a concurrency-safe WeChat Work OAuth2 client.
 type Client struct {
 	corpID, corpSecret, agentID, redirectURI string
-	qrConnectURL, tokenURL, userInfoURL     string
-	userDetailURL                           string
-	hc                                      *httpc.Client
-	logger                                  httpc.Logger
+	qrConnectURL, tokenURL, userInfoURL      string
+	userDetailURL                            string
+	hc                                       *httpc.Client
 
 	// access_token cache with auto-refresh.
 	mu          sync.Mutex
@@ -53,7 +53,7 @@ func New(corpID, corpSecret, agentID, redirectURI string, opts ...Option) *Clien
 		corpID: corpID, corpSecret: corpSecret, agentID: agentID, redirectURI: redirectURI,
 		qrConnectURL: defaultQRConnectURL, tokenURL: defaultTokenURL,
 		userInfoURL: defaultUserInfoURL, userDetailURL: defaultUserDetailURL,
-		hc: httpc.New(httpc.WithTimeout(defaultTimeout)), logger: httpc.NopLogger{},
+		hc: httpc.New(httpc.WithTimeout(defaultTimeout)),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -125,7 +125,7 @@ func (c *Client) getAccessToken(ctx context.Context) (string, error) {
 	var resp wxTokenResp
 	status, err := c.hc.GetJSON(ctx, u, nil, &resp)
 	if err != nil {
-		return "", fmt.Errorf("%w: %w", socialauth.ErrNetworkError, err)
+		return "", httperror.WrapNetworkError("wechatwork: fetch corporate access token", err)
 	}
 	if resp.ErrCode != 0 {
 		return "", &socialauth.ProviderError{
@@ -145,7 +145,7 @@ type wxUserInfoResp struct {
 	ErrMsg         string `json:"errmsg"`
 	UserID         string `json:"userid"`
 	UserTicket     string `json:"user_ticket"`
-	OpenID         string `json:"OpenId"`      // WeChat Work uses PascalCase here!
+	OpenID         string `json:"OpenId"` // WeChat Work uses PascalCase here!
 	ExternalUserID string `json:"external_userid"`
 }
 
@@ -193,7 +193,7 @@ func (c *Client) GetUserInfo(ctx context.Context, accessToken string) (*socialau
 	var resp wxUserInfoResp
 	status, err := c.hc.GetJSON(ctx, u, nil, &resp)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", socialauth.ErrNetworkError, err)
+		return nil, httperror.WrapNetworkError("wechatwork: fetch user info", err)
 	}
 	if resp.ErrCode != 0 {
 		return nil, &socialauth.ProviderError{
@@ -227,7 +227,7 @@ func (c *Client) getUserDetail(ctx context.Context, accessToken, userTicket stri
 	var resp wxUserDetailResp
 	status, err := c.hc.PostJSON(ctx, u, body, &resp)
 	if err != nil {
-		return nil, err
+		return nil, httperror.WrapNetworkError("wechatwork: fetch user detail", err)
 	}
 	if resp.ErrCode != 0 {
 		return nil, &socialauth.ProviderError{
@@ -250,25 +250,52 @@ func findByte(s string, b byte) int {
 // --- Options ---
 
 func WithHTTPClient(hc *http.Client) Option {
-	return func(c *Client) { if hc != nil { c.hc = httpc.New(httpc.WithHTTPClient(hc)) } }
+	return func(c *Client) {
+		if hc != nil {
+			c.hc = httpc.New(httpc.WithHTTPClient(hc))
+		}
+	}
 }
-func WithLogger(l httpc.Logger) Option {
-	return func(c *Client) { if l != nil { c.logger = l } }
+
+// WithLogger 为兼容现有调用保留，企业微信客户端目前不输出日志。
+func WithLogger(_ socialauth.Logger) Option {
+	return func(*Client) {}
 }
+
 func WithTimeout(d time.Duration) Option {
-	return func(c *Client) { if d > 0 { c.hc = httpc.New(httpc.WithTimeout(d)) } }
+	return func(c *Client) {
+		if d > 0 {
+			c.hc = httpc.New(httpc.WithTimeout(d))
+		}
+	}
 }
 func WithTokenURL(u string) Option {
-	return func(c *Client) { if u != "" { c.tokenURL = u } }
+	return func(c *Client) {
+		if u != "" {
+			c.tokenURL = u
+		}
+	}
 }
 func WithUserInfoURL(u string) Option {
-	return func(c *Client) { if u != "" { c.userInfoURL = u } }
+	return func(c *Client) {
+		if u != "" {
+			c.userInfoURL = u
+		}
+	}
 }
 func WithUserDetailURL(u string) Option {
-	return func(c *Client) { if u != "" { c.userDetailURL = u } }
+	return func(c *Client) {
+		if u != "" {
+			c.userDetailURL = u
+		}
+	}
 }
 func WithQRConnectURL(u string) Option {
-	return func(c *Client) { if u != "" { c.qrConnectURL = u } }
+	return func(c *Client) {
+		if u != "" {
+			c.qrConnectURL = u
+		}
+	}
 }
 
 var _ socialauth.Provider = (*Client)(nil)

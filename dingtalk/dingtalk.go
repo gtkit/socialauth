@@ -27,10 +27,9 @@ const (
 )
 
 type Client struct {
-	clientID, clientSecret, redirectURI  string
+	clientID, clientSecret, redirectURI string
 	authorizeURL, tokenURL, userInfoURL string
 	hc                                  *httpc.Client
-	logger                              httpc.Logger
 }
 
 type Option func(*Client)
@@ -39,7 +38,7 @@ func New(clientID, clientSecret, redirectURI string, opts ...Option) *Client {
 	c := &Client{
 		clientID: clientID, clientSecret: clientSecret, redirectURI: redirectURI,
 		authorizeURL: defaultAuthorizeURL, tokenURL: defaultTokenURL, userInfoURL: defaultUserInfoURL,
-		hc: httpc.New(httpc.WithTimeout(defaultTimeout)), logger: httpc.NopLogger{},
+		hc: httpc.New(httpc.WithTimeout(defaultTimeout)),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -193,22 +192,45 @@ func (c *Client) GetUserInfo(ctx context.Context, accessToken string) (*socialau
 // --- Options ---
 
 func WithHTTPClient(hc *http.Client) Option {
-	return func(c *Client) { if hc != nil { c.hc = httpc.New(httpc.WithHTTPClient(hc)) } }
+	return func(c *Client) {
+		if hc != nil {
+			c.hc = httpc.New(httpc.WithHTTPClient(hc))
+		}
+	}
 }
-func WithLogger(l httpc.Logger) Option {
-	return func(c *Client) { if l != nil { c.logger = l } }
+
+// WithLogger 为兼容现有调用保留，钉钉客户端目前不输出日志。
+func WithLogger(_ socialauth.Logger) Option {
+	return func(*Client) {}
 }
+
 func WithTimeout(d time.Duration) Option {
-	return func(c *Client) { if d > 0 { c.hc = httpc.New(httpc.WithTimeout(d)) } }
+	return func(c *Client) {
+		if d > 0 {
+			c.hc = httpc.New(httpc.WithTimeout(d))
+		}
+	}
 }
 func WithAuthorizeURL(u string) Option {
-	return func(c *Client) { if u != "" { c.authorizeURL = u } }
+	return func(c *Client) {
+		if u != "" {
+			c.authorizeURL = u
+		}
+	}
 }
 func WithTokenURL(u string) Option {
-	return func(c *Client) { if u != "" { c.tokenURL = u } }
+	return func(c *Client) {
+		if u != "" {
+			c.tokenURL = u
+		}
+	}
 }
 func WithUserInfoURL(u string) Option {
-	return func(c *Client) { if u != "" { c.userInfoURL = u } }
+	return func(c *Client) {
+		if u != "" {
+			c.userInfoURL = u
+		}
+	}
 }
 
 var _ socialauth.Provider = (*Client)(nil)

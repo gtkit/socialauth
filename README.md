@@ -1,12 +1,14 @@
 # socialauth
 
-[![Go](https://img.shields.io/badge/Go-1.26+-00ADD8?style=flat&logo=go)](https://go.dev)
+[![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?style=flat&logo=go)](https://go.dev)
 
 Go 社交登录库，统一 Provider 接口，支持飞书、企业微信、钉钉、微信开放平台。
 
 提供 `Login` 一键登录函数——一次调用完成 code→token→用户信息→业务回调 的完整流程。
 
 ## 安装
+
+需要 Go 1.27 或更新版本。
 
 ```bash
 go get github.com/gtkit/socialauth
@@ -158,33 +160,35 @@ fmt.Println(result.Token.ExpiresIn) // token 有效期
 
 ## Gin 集成示例
 
+在应用服务中调用 `wechat.Login`，由 `completeWechatLogin` 回调完成账号关联、令牌保存和本地凭证签发。
+
 ```go
+func (s *AuthService) LoginWithWeChat(ctx context.Context, code string) (*socialauth.LoginResult, error) {
+    return wechat.Login(ctx, s.wechatClient, code, s.completeWechatLogin)
+}
+```
+
+处理回调请求时，使用 Gin 绑定查询参数，失败时返回固定文案。
+
+```go
+type WechatLoginQuery struct {
+    Code string `form:"code" binding:"required"`
+}
+
 func WechatLoginHandler(c *gin.Context) {
-    code := c.Query("code")
-
-    result, err := wechat.Login(c.Request.Context(), wxClient, code,
-        func(ctx context.Context, user *socialauth.UserInfo, token *socialauth.Token) (any, error) {
-            dbUser, isNew := findOrCreateUser(user.OpenID, user.UnionID)
-            dbUser.Nickname = user.Name
-            dbUser.Avatar = user.AvatarURL
-            db.Save(dbUser)
-
-            jwt := issueJWT(dbUser.ID)
-            saveRefreshToken(dbUser.ID, token.RefreshToken)
-
-            return gin.H{
-                "user_id": dbUser.ID,
-                "token":   jwt,
-                "is_new":  isNew,
-            }, nil
-        },
-    )
-    if err != nil {
-        c.JSON(400, gin.H{"error": err.Error()})
+    var query WechatLoginQuery
+    if err := c.ShouldBindQuery(&query); err != nil {
+        c.JSON(http.StatusBadRequest, gin.H{"error": "缺少有效的授权码"})
         return
     }
 
-    c.JSON(200, result.Data)
+    result, err := authService.LoginWithWeChat(c.Request.Context(), query.Code)
+    if err != nil {
+        c.JSON(http.StatusBadRequest, gin.H{"error": "微信登录失败"})
+        return
+    }
+
+    c.JSON(http.StatusOK, result.Data)
 }
 ```
 
@@ -195,15 +199,16 @@ result, err := wechat.Login(ctx, client, code, callback)
 switch {
 case errors.Is(err, socialauth.ErrInvalidCode):         // code 为空
 case errors.Is(err, socialauth.ErrTokenExpired):          // token 过期
-case errors.Is(err, socialauth.ErrProviderError):         // 平台返回业务错误
-    var pe *socialauth.ProviderError
-    errors.As(err, &pe)
-    log.Printf("[%s] %s: %s", pe.Provider, pe.Code, pe.Description)
-case errors.Is(err, socialauth.ErrNetworkError):          // 网络失败
-case err != nil:                                          // 业务回调出错（如数据库异常）
-    log.Printf("业务错误: %v", err)
+case errors.Is(err, socialauth.ErrProviderError):
+    log.Print("登录平台返回业务错误")
+case errors.Is(err, socialauth.ErrNetworkError):
+    log.Print("登录平台请求失败")
+case err != nil:
+    log.Print("登录回调失败")
 }
 ```
+
+微信和企业微信的 `ErrNetworkError` 只显示错误类别和操作说明。调用方可继续用 `errors.Is` 判断请求取消和超时。
 
 ## 低层 API（分步调用）
 
@@ -263,6 +268,10 @@ socialauth/
 ## 依赖
 
 - [github.com/gtkit/httpc](https://github.com/gtkit/httpc) — 公共 HTTP 客户端
+
+`httpc v1.8.0` 移除了日志接口。各平台的 `WithLogger` 现在接受 `socialauth.Logger`，已有日志适配器可直接传入。显式引用旧类型的代码改用 `socialauth.Logger` 或 `socialauth.NopLogger`。微信通过该选项输出平台日志，飞书、钉钉和企业微信保留此选项供现有调用使用。
+
+使用 `WithHTTPClient` 时，请在创建平台客户端前配置 `http.Client` 的 `Timeout`、`Jar` 和 `CheckRedirect`。新版 `httpc` 会浅拷贝传入的 `http.Client`，并复用其 `Transport`。
 
 ## License
 

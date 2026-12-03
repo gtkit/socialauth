@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/gtkit/socialauth"
 )
@@ -24,7 +26,7 @@ type testLogger struct {
 func (l *testLogger) Debug(msg string, kv ...any) { l.record("DEBUG", msg) }
 func (l *testLogger) Info(msg string, kv ...any)  { l.record("INFO", msg) }
 func (l *testLogger) Warn(msg string, kv ...any)  { l.record("WARN", msg) }
-func (l *testLogger) Error(msg string, kv ...any) { l.record("ERROR", msg) }
+func (l *testLogger) Error(msg string, kv ...any) { l.record("ERROR", msg+" "+fmt.Sprint(kv...)) }
 func (l *testLogger) record(level, msg string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -168,13 +170,63 @@ func TestExchangeToken_ProviderError(t *testing.T) {
 	}
 }
 
-func TestExchangeToken_NetworkError(t *testing.T) {
-	c := New("id", "s", "u", WithTokenURL("http://127.0.0.1:1"))
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	_, err := c.ExchangeToken(ctx, "code")
-	if !errors.Is(err, socialauth.ErrNetworkError) {
-		t.Errorf("err = %v", err)
+func TestNetworkErrorsRedactCredentials(t *testing.T) {
+	const (
+		appSecret    = "fake-wechat-secret"
+		code         = "fake-wechat-code"
+		refreshToken = "fake-wechat-refresh-token"
+		accessToken  = "fake-wechat-access-token"
+		dialDetail   = "fake-sensitive-dial-detail"
+	)
+	dialErr := fmt.Errorf("%s: %w", dialDetail, context.DeadlineExceeded)
+	tests := []struct {
+		name    string
+		call    func(*Client, context.Context) error
+		wantLog string
+	}{
+		{name: "exchange", call: func(c *Client, ctx context.Context) error {
+			_, err := c.ExchangeToken(ctx, code)
+			return err
+		}, wantLog: "token request failed"},
+		{name: "refresh", call: func(c *Client, ctx context.Context) error {
+			_, err := c.RefreshToken(ctx, refreshToken)
+			return err
+		}},
+		{name: "userinfo", call: func(c *Client, ctx context.Context) error {
+			_, err := c.GetUserInfo(ctx, accessToken+"|user-id")
+			return err
+		}, wantLog: "userinfo request failed"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			logger := &testLogger{}
+			hc := &http.Client{Transport: &http.Transport{
+				DialContext: func(context.Context, string, string) (net.Conn, error) {
+					return nil, dialErr
+				},
+			}}
+			c := New("app-id", appSecret, "", WithHTTPClient(hc), WithLogger(logger))
+
+			err := test.call(c, t.Context())
+			if !errors.Is(err, socialauth.ErrNetworkError) {
+				t.Fatalf("错误类型为 %T，期望 ErrNetworkError", err)
+			}
+			if !errors.Is(err, dialErr) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Error("错误分类丢失了原始拨号错误或超时标记")
+			}
+			if _, ok := errors.AsType[*url.Error](err); ok {
+				t.Error("错误链暴露了含请求 URL 的底层错误")
+			}
+			if test.wantLog != "" && !logger.has(test.wantLog) {
+				t.Error("缺少请求失败日志")
+			}
+			text := fmt.Sprintf("%v\n%+v\n%#v", err, err, err)
+			for _, sensitive := range []string{appSecret, code, refreshToken, accessToken, dialDetail} {
+				if strings.Contains(text, sensitive) || logger.has(sensitive) {
+					t.Error("错误文本或日志字段包含敏感值")
+				}
+			}
+		})
 	}
 }
 

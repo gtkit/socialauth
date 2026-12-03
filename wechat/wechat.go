@@ -33,6 +33,7 @@ import (
 
 	"github.com/gtkit/httpc"
 	"github.com/gtkit/socialauth"
+	"github.com/gtkit/socialauth/internal/httperror"
 )
 
 const (
@@ -42,8 +43,8 @@ const (
 	defaultQRConnectURL = "https://open.weixin.qq.com/connect/qrconnect"
 
 	// Backend API endpoints.
-	defaultTokenURL   = "https://api.weixin.qq.com/sns/oauth2/access_token"
-	defaultRefreshURL = "https://api.weixin.qq.com/sns/oauth2/refresh_token"
+	defaultTokenURL    = "https://api.weixin.qq.com/sns/oauth2/access_token"
+	defaultRefreshURL  = "https://api.weixin.qq.com/sns/oauth2/refresh_token"
 	defaultUserInfoURL = "https://api.weixin.qq.com/sns/userinfo"
 
 	defaultTimeout = 10 * time.Second
@@ -60,7 +61,7 @@ type Client struct {
 	userInfoURL  string
 
 	hc     *httpc.Client
-	logger httpc.Logger
+	logger socialauth.Logger
 }
 
 // Option configures a [Client].
@@ -79,7 +80,7 @@ func New(appID, appSecret, redirectURI string, opts ...Option) *Client {
 		refreshURL:   defaultRefreshURL,
 		userInfoURL:  defaultUserInfoURL,
 		hc:           httpc.New(httpc.WithTimeout(defaultTimeout)),
-		logger:       httpc.NopLogger{},
+		logger:       socialauth.NopLogger{},
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -163,8 +164,9 @@ func (c *Client) ExchangeToken(ctx context.Context, code string) (*socialauth.To
 	var resp wxTokenResp
 	status, err := c.hc.GetJSON(ctx, u, nil, &resp)
 	if err != nil {
-		c.logger.Error("wechat: token request failed", "error", err.Error())
-		return nil, fmt.Errorf("%w: %w", socialauth.ErrNetworkError, err)
+		requestErr := httperror.WrapNetworkError("wechat: exchange token", err)
+		c.logger.Error("wechat: token request failed", "error", requestErr.Error())
+		return nil, requestErr
 	}
 
 	if resp.ErrCode != 0 {
@@ -210,7 +212,7 @@ func (c *Client) RefreshToken(ctx context.Context, refreshToken string) (*social
 	var resp wxTokenResp
 	status, err := c.hc.GetJSON(ctx, u, nil, &resp)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", socialauth.ErrNetworkError, err)
+		return nil, httperror.WrapNetworkError("wechat: refresh token", err)
 	}
 
 	if resp.ErrCode != 0 {
@@ -291,8 +293,9 @@ func (c *Client) GetUserInfo(ctx context.Context, accessToken string) (*socialau
 	var resp wxUserInfoResp
 	status, err := c.hc.GetJSON(ctx, u, nil, &resp)
 	if err != nil {
-		c.logger.Error("wechat: userinfo request failed", "error", err.Error())
-		return nil, fmt.Errorf("%w: %w", socialauth.ErrNetworkError, err)
+		requestErr := httperror.WrapNetworkError("wechat: fetch user info", err)
+		c.logger.Error("wechat: userinfo request failed", "error", requestErr.Error())
+		return nil, requestErr
 	}
 
 	if resp.ErrCode != 0 {
@@ -389,8 +392,8 @@ func WithHTTPClient(hc *http.Client) Option {
 	}
 }
 
-// WithLogger sets a structured logger.
-func WithLogger(l httpc.Logger) Option {
+// WithLogger 设置微信登录的结构化日志记录器。
+func WithLogger(l socialauth.Logger) Option {
 	return func(c *Client) {
 		if l != nil {
 			c.logger = l
